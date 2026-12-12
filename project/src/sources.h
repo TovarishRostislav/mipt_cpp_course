@@ -5,6 +5,7 @@
 
 #include "event_source.h"
 #include "os_handle.h"
+#include <utility> 
 
 namespace nano_edr {
 
@@ -20,12 +21,13 @@ class FileSource : public IEventSource {
 
 class OsSource : public IEventSource{
  public:
-    explicit OsSource(const std::string& config_path);
+    explicit OsSource(OsHandle handle) : handle_(std::move(handle)) {}
+    
     void Run(IEventHandler* handler) override;
     OsHandle* os() override { return &handle_; }
 
  private:
- static void Trampoline(const os_event* event, void* ctx) noexcept;
+    static void Trampoline(const os_event* event, void* ctx) noexcept;
     OsHandle handle_;
 };
 

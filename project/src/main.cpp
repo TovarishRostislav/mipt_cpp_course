@@ -83,7 +83,12 @@ int main(int argc, char** argv) {
         if (opts.use_file) {
             source = std::make_unique<nano_edr::FileSource>(opts.path);
         } else {
-            source = std::make_unique<nano_edr::OsSource>(opts.path);
+            auto os_handle_res = nano_edr::OsHandle::Open(opts.path);
+            if (!os_handle_res) {
+                std::print(stderr, "{}\n", os_handle_res.error().Message());
+                return 1;
+            }
+            source = std::make_unique<nano_edr::OsSource>(std::move(os_handle_res.value()));
         }
 
         nano_edr::Agent agent(opts.quiet, dedup_period_ms);
