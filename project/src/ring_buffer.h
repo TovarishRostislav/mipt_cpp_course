@@ -3,8 +3,7 @@
 #include <cstddef>
 #include <array>
 #include <utility>
-
-
+#include <iterator>
 
 namespace nano_edr {
 
@@ -13,20 +12,32 @@ class RingBuffer {
 public:
     class Iterator {
     public:
+        using iterator_category = std::forward_iterator_tag;
+        using value_type = T;
+        using difference_type = std::ptrdiff_t;
+        using pointer = const T*;
+        using reference = const T&;
+
+        Iterator() = default;
+
         Iterator(const RingBuffer* buffer, std::size_t index)
             : buffer_(buffer), index_(index) {}
 
         const T& operator*() const {
             return (*buffer_)[index_];
         }
-
         Iterator& operator++() {
             ++index_;
             return *this;
         }
 
-        bool operator!=(const Iterator& other) const {
-            return index_ != other.index_;
+        Iterator operator++(int) {
+            Iterator tmp = *this;
+            ++(*this);
+            return tmp;
+        }
+        bool operator==(const Iterator& other) const {
+            return index_ == other.index_;
         }
 
     private:
@@ -34,7 +45,7 @@ public:
         std::size_t index_ = 0;
     };
 
-    RingBuffer() = default;
+    RingBuffer() {};
 
     template <typename U>
     void PushBack(U&& value) {
@@ -45,7 +56,6 @@ public:
             ++size_;
         }
     }
-
     void Clear() {
         for (std::size_t i = 0; i < size_; ++i) {
             T empty{};
@@ -78,9 +88,9 @@ public:
     }
 
 private:
-    std::array<T, N> data_; 
+    std::array<T, N> data_;
     size_t begin_ = 0;     
     size_t size_ = 0;  
 };
 
-} 
+}
