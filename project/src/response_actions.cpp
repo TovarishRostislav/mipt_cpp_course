@@ -44,76 +44,94 @@ uint32_t PidNumber(const std::string& text) {
 
 }  // namespace
 
-bool Responder::ResolveStart(const std::string& pid, Timestamp planned, uint64_t* out) {
+bool Responder::ResolveStart(const std::string& pid, Timestamp planned,
+                             uint64_t* out) {
     if (planned.ms != 0) {
         *out = planned.ms;
         return true;
     }
-    auto res = os_->QueryProcess(PidNumber(pid));
-    if (!res) {
-        return false; 
+
+    // Модель не знает времени старта: процесс существовал до подписки,
+    // и события process_start про него не было. Спрашиваем систему — это
+    // единственное место в агенте, где он её о чём-то спрашивает.
+    os_process_info info{};
+    ++stats_.queries;
+    if (os_->ProcessInfo(PidNumber(pid), &info) != OS_OK) {
+        return false;  // такого живого процесса нет — завершать некого
     }
-    
-    *out = res->start; 
+    *out = info.start_time;
     return true;
 }
 
 void Responder::Kill(const Action& action) {
     uint64_t start = 0;
     if (!ResolveStart(action.pid, action.expected_start, &start)) {
+        ++stats_.kill_gone;
+        std::print("[ACT] kill pid={} — процесса уже нет\n", action.pid);
         return;
     }
 
-    auto res = os_->Kill(PidNumber(action.pid), start);
-
-    if (!res) {
-        switch (res.error().kind) {
-            case OsErrorKind::kNoSuchProcess: ++stats_.kill_gone; break;
-            case OsErrorKind::kPidReused:     ++stats_.kill_reused; break;
-            case OsErrorKind::kAccessDenied:  ++stats_.kill_denied; break;
-            default: break;
-        }
-    } else {
-        ++stats_.killed;
+    const os_status status = os_->Kill(PidNumber(action.pid), start);
+    switch (status) {
+        case OS_OK:
+            ++stats_.killed;
+            break;
+        case OS_NO_SUCH_PROCESS:
+            // Успел завершиться сам между детектом и действием.
+            ++stats_.kill_gone;
+            break;
+        case OS_PID_REUSED:
+            // Тот процесс завершился, номер достался другому. Повтора
+            // с нулём вместо времени старта нет: он завершил бы непричастного.
+            ++stats_.kill_reused;
+            break;
+        default:
+            ++stats_.kill_denied;
+            break;
     }
-
-    std::print("[ACT] kill pid={} start={} {}\n", 
-               action.pid, start, OutcomeText(res));
+    std::print("[ACT] kill pid={} start={} {}\n", action.pid, start,
+               os_status_str(status));
 }
 
 void Responder::MoveToQuarantine(const Action& action) {
-    auto res = os_->MoveFile(action.path, action.to);
-
-    if (!res) {
-        switch (res.error().kind) {
-            case OsErrorKind::kNoSuchFile: ++stats_.file_gone; break;
-            case OsErrorKind::kBusy:       ++stats_.file_busy; break;
-            case OsErrorKind::kAccessDenied: ++stats_.file_denied; break;
-            default: break;
-        }
-    } else {
-        ++stats_.quarantined;
+    const os_status status = os_->MoveFile(action.path, action.to);
+    switch (status) {
+        case OS_OK:
+            ++stats_.quarantined;
+            break;
+        case OS_BUSY:
+            ++stats_.file_busy;
+            break;
+        case OS_NO_SUCH_FILE:
+            ++stats_.file_gone;
+            break;
+        default:
+            ++stats_.file_denied;
+            break;
     }
-
-    std::print("[ACT] quarantine {} -> {} {}\n", 
-               action.path, action.to, OutcomeText(res));
+    std::print("[ACT] quarantine {} -> {} {}\n", action.path, action.to,
+               os_status_str(status));
 }
 
 void Responder::Delete(const Action& action) {
-    auto res = os_->DeleteFile(action.path);
-
-    if (!res) {
-        switch (res.error().kind) {
-            case OsErrorKind::kNoSuchFile: ++stats_.file_gone; break;
-            case OsErrorKind::kBusy:       ++stats_.file_busy; break;
-            case OsErrorKind::kAccessDenied: ++stats_.file_denied; break;
-            default: break;
-        }
-    } else {
-        ++stats_.deleted;
+    const os_status status = os_->DeleteFile(action.path);
+    switch (status) {
+        case OS_OK:
+            ++stats_.deleted;
+            break;
+        case OS_BUSY:
+            // Файл занят живым процессом. Поэтому в плане завершения стоят
+            // раньше действий с файлами.
+            ++stats_.file_busy;
+            break;
+        case OS_NO_SUCH_FILE:
+            ++stats_.file_gone;
+            break;
+        default:
+            ++stats_.file_denied;
+            break;
     }
-
-    std::print("[ACT] delete {} {}\n", action.path, OutcomeText(res));
+    std::print("[ACT] delete {} {}\n", action.path, os_status_str(status));
 }
 
 bool Responder::Recognize(const Event& event) {
