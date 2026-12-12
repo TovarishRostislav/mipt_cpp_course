@@ -1,60 +1,100 @@
 #include "os_handle.h"
+#include "os_error.h"
+#include <utility>
 
-#include <stdexcept>
-#include <string>
-namespace nano_edr{
+namespace nano_edr {
 
-OsHandle::OsHandle(const std::string& config_path){
-    const os_status st = os_init(config_path.c_str(), &handle_);
-    if (st != OS_OK){
-        throw std::runtime_error(
-            "os_init failed for '" + config_path + "': " + os_status_str(st));
+std::expected<OsHandle, OsError> OsHandle::Open(const std::string& config_path) {
+    os_handle* handle = nullptr;
+    os_status status = os_init(config_path.c_str(), &handle);
+    if (status != OS_OK) {
+        return std::unexpected(MakeOsError(status, "os_init(" + config_path + ")"));
     }
+    return OsHandle(handle); // Конструктор приватный, фабрика имеет к нему доступ
 }
 
-OsHandle::~OsHandle(){
-    if (handle_ != nullptr){
+OsHandle::OsHandle(os_handle* handle) noexcept : handle_(handle) {}
+
+OsHandle::~OsHandle() {
+    if (handle_ != nullptr) {
         os_free(handle_);
     }
 }
 
-void OsHandle::Subscribe(os_event_cb callback, void* context){
-    const os_status st = os_event_subscribe(handle_, callback, context);
-    if (st != OS_OK){
-        throw std::runtime_error(
-            std::string("os_event_subscribe failed: ") + os_status_str(st));
+OsHandle::OsHandle(OsHandle&& other) noexcept : handle_(other.handle_) {
+    other.handle_ = nullptr;
+}
+
+OsHandle& OsHandle::operator=(OsHandle&& other) noexcept {
+    if (this != &other) {
+        if (handle_ != nullptr) {
+            os_free(handle_);
+        }
+        handle_ = other.handle_;
+        other.handle_ = nullptr;
     }
+    return *this;
 }
 
-void OsHandle::Start(){
-    const os_status st = os_start(handle_);
-    if (st != OS_OK){
-        throw std::runtime_error(
-            std::string("os_start failed: ") + os_status_str(st));
+std::expected<void, OsError> OsHandle::Subscribe(os_event_cb callback, void* context) {
+    os_status status = os_event_subscribe(handle_, callback, context);
+    if (status != OS_OK) {
+        return std::unexpected(MakeOsError(status, "os_event_subscribe"));
     }
+    return {};
 }
 
-os_status OsHandle::Wait(uint32_t timeout_ms){
-    return os_wait(handle_, timeout_ms);
+std::expected<void, OsError> OsHandle::Start() {
+    os_status status = os_start(handle_);
+    if (status != OS_OK) {
+        return std::unexpected(MakeOsError(status, "os_start"));
+    }
+    return {};
 }
 
-void OsHandle::Stop(){
+std::expected<WaitOutcome, OsError> OsHandle::Wait(uint32_t timeout_ms) {
+    os_status status = os_wait(handle_, timeout_ms);
+    if (status == OS_TIMEOUT) return WaitOutcome::kTimeout;
+    if (status == OS_OK || status == OS_STOPPED) return WaitOutcome::kFinished;
+    return std::unexpected(MakeOsError(status, "os_wait"));
+}
+
+void OsHandle::Stop() {
     os_stop(handle_);
 }
 
-os_status OsHandle::Kill(uint32_t pid, uint64_t expected_start_time) {
-    return os_process_kill(handle_, pid, expected_start_time);
+std::expected<void, OsError> OsHandle::Kill(uint32_t pid, uint64_t expected_start_time) {
+    os_status status = os_process_kill(handle_, pid, expected_start_time);
+    if (status != OS_OK) {
+        return std::unexpected(MakeOsError(status, "os_process_kill(" + std::to_string(pid) + ")"));
+    }
+    return {};
 }
 
-os_status OsHandle::MoveFile(const std::string& from, const std::string& to) {
-    return os_file_move(handle_, from.c_str(), to.c_str());
+std::expected<void, OsError> OsHandle::MoveFile(const std::string& from, const std::string& to) {
+    os_status status = os_file_move(handle_, from.c_str(), to.c_str());
+    if (status != OS_OK) {
+        return std::unexpected(MakeOsError(status, "os_file_move(" + from + ")"));
+    }
+    return {};
 }
 
-os_status OsHandle::DeleteFile(const std::string& path) {
-    return os_file_delete(handle_, path.c_str());
+std::expected<void, OsError> OsHandle::DeleteFile(const std::string& path) {
+    os_status status = os_file_delete(handle_, path.c_str());
+    if (status != OS_OK) {
+        return std::unexpected(MakeOsError(status, "os_file_delete(" + path + ")"));
+    }
+    return {};
 }
 
-os_status OsHandle::ProcessInfo(uint32_t pid, os_process_info* out) {
-    return os_process_get_info(handle_, pid, out);
+std::expected<ProcessInfo, OsError> OsHandle::QueryProcess(uint32_t pid) {
+    ProcessInfo info_out;
+    info_out.pid = info.pid;
+    info_out.ppid = info.ppid;
+    info_out.image = info.image;
+    info_out.cmdline = info.cmdline;
+    return info_out;
+    return ProcessInfo{info.pid, info.ppid, info.image};
 }
+
 }

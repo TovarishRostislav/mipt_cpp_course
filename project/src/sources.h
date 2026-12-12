@@ -8,14 +8,14 @@
 
 namespace nano_edr {
 
-class FileSource : public IEventSource {
+class OsSource : public IEventSource {
  public:
-    explicit FileSource(const std::string& path);
+    explicit OsSource(OsHandle handle) : handle_(std::move(handle)) {}
     void Run(IEventHandler* handler) override;
-
+    OsHandle* os() override { return &handle_; }
  private:
-    std::string path_;
-    std::ifstream log_;
+    static void Trampoline(const os_event* event, void* ctx) noexcept;
+    OsHandle handle_;
 };
 
 class OsSource : public IEventSource{

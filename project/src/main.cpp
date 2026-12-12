@@ -72,18 +72,18 @@ int main(int argc, char** argv) {
 
     try {
         nano_edr::EdrHandle edr(opts.path);
-        const std::string text = edr.Config("dedup_period_ms", "10000");
-        uint64_t dedup_period_ms = 10000;
-        if (!nano_edr::FieldTraits<uint64_t>::Parse(text, &dedup_period_ms)) {
-            std::print(stderr, "[WARN] dedup_period_ms не разбирается\n");
-            dedup_period_ms = 10000;
+        
+        auto os_handle_res = nano_edr::OsHandle::Open(opts.path);
+        if (!os_handle_res) {
+            std::print(stderr, "{}\n", os_handle_res.error().Message());
+            return 1;
         }
 
         std::unique_ptr<nano_edr::IEventSource> source;
         if (opts.use_file) {
             source = std::make_unique<nano_edr::FileSource>(opts.path);
         } else {
-            source = std::make_unique<nano_edr::OsSource>(opts.path);
+            source = std::make_unique<nano_edr::OsSource>(std::move(os_handle_res.value()));
         }
 
         nano_edr::Agent agent(opts.quiet, dedup_period_ms);

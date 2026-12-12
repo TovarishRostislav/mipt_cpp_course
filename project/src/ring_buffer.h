@@ -13,6 +13,12 @@ class RingBuffer {
 public:
     class Iterator {
     public:
+        using iterator_category = std::forward_iterator_tag;
+        using value_type = T;
+        using difference_type = std::ptrdiff_t;
+        using pointer = const T*;
+        using reference = const T&;
+        
         Iterator(const RingBuffer* buffer, std::size_t index)
             : buffer_(buffer), index_(index) {}
 
