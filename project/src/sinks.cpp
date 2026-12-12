@@ -26,7 +26,6 @@ void FileSink::operator()(const Detection& detection) {
 void CountingSink::operator()(const Detection& detection) const {
     if (counter_ != nullptr) {
         counter_->total++;
-        // Если в 4.1 структура SeenAlert все еще нужна, оставляем её
         counter_->seen.push_back(SeenAlert{
             detection.rule, 
             detection.severity,

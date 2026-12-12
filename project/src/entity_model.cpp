@@ -31,7 +31,6 @@ void EntityModel::Observe(const Event& event) {
         event.event_type() == EventType::kFileMove) {
         
         if (event.event_type() == EventType::kFileMove) {
-            // Ищем "path", а если нет — "from" (на всякий случай)
             const std::string* from = FindField(event, "path");
             if (!from) from = FindField(event, "from");
             
