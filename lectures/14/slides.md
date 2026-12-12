@@ -24,12 +24,9 @@ section {
 2. `std::string_view`
 3. `std::span` (C++20)
 4. `std::optional` (C++17)
-5. `std::variant` и `std::visit`
-6. `std::expected` (C++23)
+5. `std::expected` (C++23)
+6. `std::error_code`
 7. Третий подход и выбор между ними
-8. Ошибки на границе с C-API
-9. Exception safety guarantees
-10. `std::error_code`
 
 ---
 <!-- header: 1. Зачем нам эти типы -->
@@ -39,18 +36,9 @@ section {
 К этому моменту мы уже умеем писать классы, шаблоны, лямбды и пользоваться контейнерами — этого хватит, чтобы писать рабочий код. Но в современном production C++ почти всегда встречаются утилитарные типы (vocabulary types), закрывающие типичные дыры старого C++:
 
 - «функция может вернуть значение, а может — не вернуть» — `optional`
-- «переменная хранит значение одного из нескольких типов» — `variant`
 - «передать строку в функцию, не копируя её» — `string_view`
 - «передать массив в функцию, не теряя длину» — `span`
 - «функция может вернуть либо результат, либо ошибку» — `expected`
-
----
-
-## Обработка ошибок как отдельная тема
-
-Последняя часть лекции — про **обработку ошибок**. К этому моменту в распоряжении три конкурирующих механизма: коды возврата, исключения и result-типы.
-
-Разберём, чем они отличаются, как переводить чужие коды возврата в `expected` на границе с C-API и какие гарантии стоит давать пользователю своей функции.
 
 ---
 <!-- header: 2. std::string_view -->
@@ -61,9 +49,7 @@ section {
 
 ```cpp
 size_t count_dots(const std::string& s) {
-    size_t result = 0;
-    for (char c : s) if (c == '.') ++result;
-    return result;
+    return std::count(s.begin(), s.end(), '.');
 }
 
 int main() {
@@ -109,9 +95,7 @@ Event parse(const std::string& line);   // и внутри ещё substr'ы
 #include <string_view>
 
 size_t count_dots(std::string_view s) {
-    size_t result = 0;
-    for (char c : s) if (c == '.') ++result;
-    return result;
+    return std::count(s.begin(), s.end(), '.');
 }
 
 int main() {
@@ -182,7 +166,9 @@ void print(const Container& c);         // принимает что угодн�
 #include <span>
 
 void print(std::span<const int> s) {
-    for (int x : s) std::cout << x << ' ';
+    for (int x : s) {
+        std::cout << x << ' ';
+    }
 }
 ```
 
@@ -273,7 +259,7 @@ if (auto x = parse_int("42")) {
 
 ## Что внутри `optional<T>`
 
-Буфер под `T` плюс флаг: значение конструируется прямо в буфере через **placement new**.
+Буфер под `T` плюс флаг: значение конструируется прямо в буфере, без аллокации.
 
 ![width:900px](img/optional-layout.svg)
 
@@ -316,94 +302,9 @@ auto result = parse_int("21")
 Это **функциональный стиль** обработки опциональных значений. Без вложенных `if`.
 
 ---
-<!-- header: 5. std::variant -->
+<!-- header: 5. std::expected -->
 
-# 5. `std::variant` и `std::visit`
-
-## Чего не хватает `union`
-
-Иногда переменная должна хранить **одно из нескольких** значений разного типа. Классические задачи: узел AST, токен лексера, JSON-значение.
-
-В C для этого был `union`. Но `union`:
-
-- не помнит, какой именно тип сейчас в нём лежит — это надо хранить рядом руками
-- не вызывает деструкторов
-- не дружит с типами, которые сами имеют конструкторы/деструкторы
-
-В C++17 появился `std::variant` — типобезопасное размеченное объединение (tagged union).
-
----
-
-## Базовое использование `variant`
-
-```cpp
-std::variant<int, double, std::string> v;
-v = 3.14;                    // активна альтернатива double
-v = std::string("hi");       // double разрушен, активна string
-```
-
-![width:880px](img/variant-layout.svg)
-
----
-
-## Интерфейс `variant`
-
-- `index()` — номер активной альтернативы
-- `holds_alternative<T>(v)` — содержит ли T
-- `get<T>(v)` / `get<I>(v)` — бросает `std::bad_variant_access`, если не тот тип
-- `get_if<T>(&v)` — возвращает указатель или `nullptr`, не бросает
-- `emplace<T>(args...)` — сконструировать альтернативу in-place
-- `=` от значения совместимого типа
-
----
-
-## `std::visit`
-
-Вместо цепочки `if (holds_alternative<int>(v)) ... else if ...` есть **visitor**:
-
-```cpp
-std::variant<int, double, std::string> v = 3.14;
-
-std::visit([](const auto& x) {
-    std::cout << x;
-}, v);
-```
-
-`visit` вызывает функтор (function object) с **правильным типом аргумента**. Компилятор проверяет, что функтор обрабатывает **все** альтернативы.
-
----
-
-## Идиома `overload`
-
-Хотим обрабатывать каждую альтернативу **отдельным кодом**. Идиома:
-
-```cpp
-template <typename... Ts>
-struct overload : Ts... { using Ts::operator()...; };
-```
-
-`overload` наследуется от всех лямбд и через `using Ts::operator()...` собирает их `operator()` в один класс. Получается тип с несколькими перегрузками.
-
----
-
-## Идиома `overload` — использование
-
-```cpp
-std::variant<int, double, std::string> v = std::string("hi");
-
-std::visit(overload{
-    [](int x)                { std::cout << "int: " << x; },
-    [](double x)             { std::cout << "double: " << x; },
-    [](const std::string& x) { std::cout << "string: " << x; }
-}, v);
-```
-
-`std::visit` выбирает нужную перегрузку по активной альтернативе. **Стандартная идиома**, попадается в любом современном production-коде.
-
----
-<!-- header: 6. std::expected -->
-
-# 6. `std::expected` (C++23)
+# 5. `std::expected` (C++23)
 
 ## Значение или причина ошибки
 
@@ -411,7 +312,6 @@ std::visit(overload{
 
 - Можно бросить исключение — иногда дорого, иногда нельзя (HFT, embedded, `-fno-exceptions`)
 - Можно вернуть пару `(bool, T)` — некрасиво и легко проигнорировать
-- Можно использовать `variant<T, Error>` — почти то, что нужно, но неудобный интерфейс
 
 В C++23 это узаконено как `std::expected<T, E>`.
 
@@ -463,10 +363,29 @@ if (!x) {
 Если стандарта пока нет:
 
 - **`tl::expected`** (Sy Brand) — популярная header-only реализация
-- **`std::variant<T, Error>`** — рабочая альтернатива, но без удобного интерфейса
 - **`absl::StatusOr<T>`** — у Google
 
 К C++23 эта идея созрела достаточно, чтобы войти в стандарт. Если ваш проект на C++20 — обычно используют `tl::expected`.
+
+---
+<!-- header: 6. std::error_code -->
+
+# 6. `std::error_code`
+
+Параллельно с исключениями и `expected` в стандартной библиотеке есть **`std::error_code`** — лёгкий объект с **категорией** и **кодом** ошибки.
+
+```cpp
+#include <filesystem>
+
+std::error_code ec;
+std::filesystem::create_directory("/path", ec);  // не бросает, пишет в ec
+if (ec) {
+    std::cerr << ec.message();   // человекочитаемое описание
+    std::cerr << ec.value();     // числовой код
+}
+```
+
+Используется там, где исключения не подходят: `std::filesystem`, асинхронные API. По духу — типизированный `errno`. Подробный разбор в курс не входит.
 
 ---
 <!-- header: 7. Подходы к обработке ошибок -->
@@ -550,201 +469,25 @@ if (!parsed) return std::unexpected(parsed.error());
 ![width:900px](img/error-layers.svg)
 
 ---
-<!-- header: 8. Ошибки на границе с C-API -->
-
-# 8. Ошибки на границе с C-API
-
-Типичная C-библиотека возвращает перечислимый статус, а результат кладёт в out-параметр:
-
-```c
-typedef enum {
-    LIB_OK = 0,
-    LIB_ERR_BAD_HANDLE = 1,
-    LIB_ERR_NOT_FOUND = 2,
-    LIB_ERR_IO = 3
-} status_t;
-
-status_t lib_get_value(handle_t* h, int id, value_t* out);
-```
-
-Результат и признак успеха разъехались, и статус легко проигнорировать: вызов без проверки компилируется молча.
-
----
-
-## Тонкая обёртка над C-функцией
-
-```cpp
-enum class Error { BadHandle, NotFound, Io, Unknown };
-
-[[nodiscard]] std::expected<Value, Error> get_value(handle_t* h, int id) {
-    value_t raw{};
-    switch (lib_get_value(h, id, &raw)) {
-        case LIB_OK:             return Value{raw.id, raw.payload};
-        case LIB_ERR_BAD_HANDLE: return std::unexpected(Error::BadHandle);
-        case LIB_ERR_NOT_FOUND:  return std::unexpected(Error::NotFound);
-        case LIB_ERR_IO:         return std::unexpected(Error::Io);
-    }
-    return std::unexpected(Error::Unknown);
-}
-```
-
----
-
-## Граница: ниже статус, выше `expected`
-
-![width:900px](img/c-api-boundary.svg)
-
-Обёртка не делает ничего, кроме перевода статуса в `Error`. Дальше по коду `status_t` уже не встречается.
-
----
-
-## Цепочка вызовов через `and_then` / `or_else`
-
-```cpp
-return get_value(h, id)
-    .and_then(to_score)     // выполнится только при успехе
-    .or_else(fallback)      // выполнится только при ошибке
-    .value_or(-1.0);
-```
-
-![width:840px](img/monadic-chain.svg)
-
----
-
-## Правила для обёрток над C
-
-- **`[[nodiscard]]` на обёртке** — результат нельзя молча выбросить.
-- **Статус не теряется** — каждому коду библиотеки соответствует значение `Error`, на неизвестные есть `Error::Unknown`.
-- **Один слой — один механизм** — обёртка полностью скрывает `status_t`, наружу выходит только `expected`.
-
-Так устроена любая обёртка над системной или сторонней C-библиотекой — например над библиотекой, отдающей поток событий с машины.
-
----
-<!-- header: 9. Exception safety guarantees -->
-
-# 9. Exception safety guarantees
-
-Если выбран механизм исключений — нужно понимать **гарантии**, которые даёт функция. Это контракт между функцией и её пользователем.
-
-Дэвид Абрахамс выделил три уровня:
-
-1. **Nothrow** (исключений не бывает)
-2. **Strong** (commit-or-rollback)
-3. **Basic** (no leaks, valid state)
-
-И есть четвёртый, «минусовой»: **no guarantee** — функция оставляет объект в произвольном состоянии. Так писать плохо.
-
----
-
-## Basic guarantee
-
-После исключения:
-
-- **Нет утечек ресурсов**
-- Объекты в состоянии **valid but unspecified** — у них можно вызывать деструктор, можно присваивать новое значение
-
-Это **минимальный приемлемый уровень**. Достигается за счёт **RAII**.
-
-```cpp
-void f() {
-    auto p = std::make_unique<int>(42);   // RAII
-    may_throw();
-    // если бросило — *p корректно уничтожится
-}
-```
-
----
-
-## Strong guarantee
-
-Commit-or-rollback: утечек нет, а состояние после исключения **такое же, как было до вызова**. Классическая реализация — **copy-and-swap**:
-
-```cpp
-T& operator=(const T& other) {
-    T tmp(other);    // если бросит — *this не задет
-    swap(tmp);       // swap — noexcept
-    return *this;
-}
-```
-
-![width:800px](img/copy-and-swap.svg)
-
----
-
-## Nothrow guarantee
-
-Функция **гарантированно не бросает** исключений. Гарантирует это ключевым словом `noexcept`.
-
-```cpp
-void swap(T& a, T& b) noexcept { /*...*/ }
-~T() noexcept { /*...*/ }       // деструкторы — noexcept по умолчанию
-```
-
-**Зачем это нужно:** некоторые операции STL **выбирают между move и copy** в зависимости от того, помечен ли move-конструктор (move constructor) `noexcept`.
-
----
-
-## Пример: `vector::push_back`
-
-`push_back` обязан дать **strong guarantee**, поэтому при перевыделении буфера выбор зависит от `noexcept`:
-
-![width:880px](img/reserve-move-or-copy.svg)
-
-Выбор делает `move_if_noexcept` (детали — за рамками курса).
-
----
-
-## Что от вас требуется при написании класса
-
-- **Деструктор** — всегда noexcept (по умолчанию). Бросок во время раскрутки стека (stack unwinding) = `std::terminate`.
-- **Move-конструктор и move-присваивание** — желательно noexcept. Иначе STL будет копировать вместо перемещения.
-- **swap** — всегда noexcept.
-- **Конструкторы** могут бросать — это нормально.
-
-**Правило:** для каждой написанной функции надо уметь ответить, какую из трёх гарантий она даёт.
-
----
-<!-- header: 10. std::error_code -->
-
-# 10. `std::error_code`
-
-Параллельно с исключениями и `expected` в стандартной библиотеке есть **`std::error_code`** — лёгкий объект с **категорией** и **кодом** ошибки.
-
-```cpp
-#include <filesystem>
-
-std::error_code ec;
-std::filesystem::create_directory("/path", ec);  // не бросает, пишет в ec
-if (ec) {
-    std::cerr << ec.message();   // человекочитаемое описание
-    std::cerr << ec.value();     // числовой код
-}
-```
-
-Используется там, где исключения не подходят: `std::filesystem`, асинхронные API. По духу — типизированный `errno`. Подробный разбор в курс не входит.
-
----
 <!-- header: Итоги -->
 
 # Итоги лекции
 
 - **`string_view` / `span`** — невладеющие view для аргументов функций. Следите за временем жизни источника.
 - **`optional`** — значение или ничего; для функций «может не вернуть».
-- **`variant`** — размеченное объединение; обходим через `std::visit` + идиому `overload`.
 - **`expected`** — значение или ошибка; современный способ возвращать результат из библиотечного API.
-- **Три подхода к ошибкам** — коды возврата, исключения, result-типы. Внутри слоя — последовательно один.
-- **Граница с C-API** — статус C-библиотеки переводится в `expected` в тонкой `[[nodiscard]]`-обёртке.
-- **Три гарантии исключений** — basic / strong / nothrow: знайте, какую даёте.
 - **`error_code`** — есть, используется в системных API.
+- **Три подхода к ошибкам** — коды возврата, исключения, result-типы. Внутри слоя — последовательно один.
 
 ---
 
 # Дальше
 
-Следующая лекция — **умные указатели (smart pointers) и основы многопоточности**:
+Это последняя лекция курса. Последняя неделя — повторение пройденного.
 
-- `unique_ptr` изнутри, custom deleter
-- `shared_ptr` и control block, `make_shared` vs `make_unique`
-- `weak_ptr` и циклические ссылки
-- `std::thread`, `std::jthread`, `std::mutex`
-- `std::condition_variable`, `std::future` / `std::promise` / `std::async`
+За рамками курса осталось то, что стоит изучать дальше самостоятельно:
+
+- `std::variant` и `std::visit`, exception safety
+- Умные указатели (smart pointers) изнутри: control block, `weak_ptr`
+- Многопоточность: `std::thread`, `std::mutex`, модель памяти (memory model)
+- Концепты (concepts), ranges глубоко, аллокаторы (allocators), `constexpr` глубоко
